@@ -121,3 +121,8 @@ Tip: for leptomeningeal veins, use Invert: 1/I, composite, a hemisphere mask (e.
 ## Environment variables
 
 `MESOVIEWER_MAPPER=gpu|smart|fixed_point` chooses the VTK volume mapper (default `smart`); use `fixed_point` if the GPU render is black or crashes.
+
+## Licence
+
+MIT (see `LICENSE`). The colour maps in `colormaps/ScientificColourMaps8` are by Fabio Crameri
+(Scientific colour maps, Zenodo, doi:10.5281/zenodo.1243862) under their own licence, included there.
