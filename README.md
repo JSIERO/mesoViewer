@@ -116,7 +116,7 @@ active, and colours it with the image. **Options...** (or View > 3D rendering op
 
 Apply / OK re-render. A 512 surface of one hemisphere has about 0.5 M vertices.
 
-**mesoVein preset** (button next to Render): one click sets Volume, Composite, Invert 1/I, range 1-99, opacity 0.1, gamma 2, LUT max 225, resolution 512, inside the mask, and renders the lateral view (R) - the Gulban et al. Fig. 5 look. Load the cerebrum mask first.
+**mesoVein preset** (button next to Render): one click sets mesoVein (exact), Composite, Invert 1/I, range 1-99, opacity 0.3, gamma 2, LUT max 225, full resolution, inside the mask (eroded by 3 voxels = 0.5 mm to drop the dura / CSF rim), and renders the lateral view (R) - the Gulban et al. Fig. 5 look. Load the cerebrum mask first.
 
 Tip: for leptomeningeal veins, use Invert: 1/I, composite, a hemisphere mask (e.g. `sub-XX_cerebrum-mask_1R_2L.nii.gz` next to the images, label 1 = right, 2 = left), resolution 512.
 

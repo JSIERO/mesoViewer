@@ -684,8 +684,9 @@ class Render3D(QtWidgets.QWidget):
         """uint8 1/I volume inside the mask (soft edge), resampled to scanner (RAS) axes. Cached."""
         from scipy import ndimage as ndi
         use = mask is not None and opts["use_mask"]
+        erode = int(opts.get("erode", 3)) if use else 0          # mask erosion, voxels (Fig. 5: 3 = 0.5 mm)
         key = (id(vol), id(mask) if use else None, opts["label"] if use else None, opts["recip"],
-               opts["plo"], opts["phi"])
+               opts["plo"], opts["phi"], erode)
         if getattr(self, "_exact_key", None) == key:
             return self._exact_vol
         self._exact_key, self._exact_vol = None, None
@@ -703,6 +704,9 @@ class Render3D(QtWidgets.QWidget):
         sl = tuple(slice(a, b) for a, b in zip(lo, hi))
         sel = sel_full[sl]
         del sel_full
+        if erode:                                            # trim the dura / CSF rim at the mask edge
+            progress(f"preparing volume (1/3): eroding the mask by {erode} voxels")
+            sel = ndi.binary_erosion(sel, iterations=erode)
         d = np.array(vol.data[sl], dtype=np.float32)
         if opts["recip"]:
             np.divide(1.0, d, out=d, where=d > 0)
@@ -1524,7 +1528,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cb_res.setCurrentIndex(max(self.cb_res.findData(512), 0))
         self.sp_plo.setValue(1.0)
         self.sp_phi.setValue(99.0)
-        self.sp_alpha.setValue(0.02)
+        self.sp_alpha.setValue(0.3)                         # as run for Fig. 5 (with the mask eroded 0.5 mm)
         self.sp_gamma.setValue(2.0)
         self.sp_lut.setValue(225)
         if self.mask is not None:
