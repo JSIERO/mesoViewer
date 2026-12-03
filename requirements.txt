@@ -1,0 +1,10 @@
+numpy
+scipy
+nibabel
+PySide6
+pyqtgraph
+vtk
+pyvista
+pyvistaqt
+qtpy
+matplotlib
