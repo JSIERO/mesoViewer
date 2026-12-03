@@ -1108,6 +1108,14 @@ class MainWindow(QtWidgets.QMainWindow):
                                   "One hemisphere gives clean lateral/medial views like Fig. 5")
         self.cb_mask3d.currentIndexChanged.connect(lambda _: self.update_views())
         f.addRow("3D render", self.cb_mask3d)
+        self.sp_erode = QtWidgets.QSpinBox()
+        self.sp_erode.setRange(0, 20)
+        self.sp_erode.setValue(3)
+        self.sp_erode.setSuffix(" vox")
+        self.sp_erode.setToolTip("mesoVein (exact) render: shrink the mask by this many voxels first, to drop "
+                                 "the bright dura / CSF rim at the mask edge. Fig. 5: 3 voxels (0.5 mm at "
+                                 "0.175 mm). 0 = mask as is")
+        f.addRow("Erode (3D)", self.sp_erode)
         v.addWidget(g)
 
         # 3D
@@ -1483,7 +1491,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     res=self.cb_res.currentData(), plo=self.sp_plo.value(), phi=self.sp_phi.value(),
                     alpha=self.sp_alpha.value(), gamma=self.sp_gamma.value(), lutmax=self.sp_lut.value(),
                     use_mask=self.cb_mask3d.currentData() >= 0, label=self.label_value(),
-                    reset=reset, mode=self.cb_mode.currentText())
+                    erode=self.sp_erode.value(), reset=reset, mode=self.cb_mode.currentText())
         opts.update(self.opts3d.values())
         QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -1529,6 +1537,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_plo.setValue(1.0)
         self.sp_phi.setValue(99.0)
         self.sp_alpha.setValue(0.3)                         # as run for Fig. 5 (with the mask eroded 0.5 mm)
+        self.sp_erode.setValue(3)
         self.sp_gamma.setValue(2.0)
         self.sp_lut.setValue(225)
         if self.mask is not None:
