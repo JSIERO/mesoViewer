@@ -3,6 +3,8 @@
 A lightweight viewer for high-resolution (mesoscopic) MRI NIfTI data, in the style of ITK-SNAP:
 three orthogonal views, thick-slab MinIP/MaxIP/Mean projections, mouse window/level, and a 3D volume renderer.
 
+![mesoViewer: 3 mm minimum-intensity projections of a 0.175 mm T2*-weighted scan with the cerebrum mask outline, and the mesoVein 3D render of the right hemisphere](docs/screenshot.png)
+
 ## Install (once)
 
 Double-click `install_mesoViewer.bat`. It creates a Python environment in `%USERPROFILE%\mesoViewer-env`
