@@ -564,8 +564,8 @@ class Render3D(QtWidgets.QWidget):
             d = ndi.gaussian_filter(d, opts["vol_sigma"])
         m = w = None
         if mask is not None and opts["use_mask"]:
-            mm = mask if opts["label"] == 0 else (mask == opts["label"])
-            w = ndi.gaussian_filter(block_mean((mm > 0).astype(np.float32), f), 1.0)   # soft edge
+            sel = self._mask_sel(vol, mask, opts)
+            w = ndi.gaussian_filter(block_mean(sel.astype(np.float32), f), 1.0)   # soft edge
             m = w > 0.5
             w = np.clip((w - 0.35) / 0.3, 0, 1)
         if opts["recip"]:
@@ -628,6 +628,26 @@ class Render3D(QtWidgets.QWidget):
                            f"{', mask' if m is not None else ''}")
 
     # ------------------------------------------------------------------ helpers
+    def _mask_sel(self, vol, mask, opts):
+        """Full-resolution boolean mask (label 0 = all labels), eroded by opts["erode"] voxels. Cached."""
+        from scipy import ndimage as ndi
+        erode = int(opts.get("erode", 0))
+        key = (id(vol), id(mask), opts["label"], erode)
+        if getattr(self, "_sel_key", None) == key:
+            return self._sel
+        self._sel_key, self._sel = None, None
+        sel = (mask == opts["label"]) if opts["label"] else (mask != 0)
+        if erode:                                       # erode inside the bounding box only (faster)
+            st = 8
+            idx = np.argwhere(sel[::st, ::st, ::st]) * st
+            if len(idx):
+                lo = np.maximum(idx.min(0) - st, 0)
+                hi = np.minimum(idx.max(0) + st + 1, sel.shape)
+                sl = tuple(slice(a, b) for a, b in zip(lo, hi))
+                sel[sl] = ndi.binary_erosion(sel[sl], iterations=erode)
+        self._sel_key, self._sel = key, sel
+        return sel
+
     @staticmethod
     def _factor(vol, opts):
         return 1 if opts["res"] == 0 else max(1, int(np.ceil(vol.shape.max() / opts["res"])))
@@ -654,8 +674,7 @@ class Render3D(QtWidgets.QWidget):
         from vtkmodules.vtkFiltersCore import vtkDecimatePro, vtkSmoothPolyDataFilter
         f = self._factor(vol, opts)
         if mask is not None and opts["use_mask"]:
-            mm = mask if opts["label"] == 0 else (mask == opts["label"])
-            s = block_mean((mm > 0).astype(np.float32), f)
+            s = block_mean(self._mask_sel(vol, mask, opts).astype(np.float32), f)
             level = 0.5
             src = "mask"
         else:
@@ -1190,7 +1209,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_erode.setRange(0, 20)
         self.sp_erode.setValue(3)
         self.sp_erode.setSuffix(" vox")
-        self.sp_erode.setToolTip("mesoVein (exact) render: shrink the mask by this many voxels first, to drop "
+        self.sp_erode.setToolTip("3D render (all modes): shrink the mask by this many voxels first, to drop "
                                  "the bright dura / CSF rim at the mask edge. Fig. 5: 3 voxels (0.5 mm at "
                                  "0.175 mm). 0 = mask as is")
         f.addRow("Erode (3D)", self.sp_erode)
