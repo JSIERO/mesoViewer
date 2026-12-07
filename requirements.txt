@@ -8,3 +8,4 @@ pyvista
 pyvistaqt
 qtpy
 matplotlib
+isal
