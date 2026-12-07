@@ -410,6 +410,9 @@ class SliceView(pg.GraphicsLayoutWidget):
         self.ovl = pg.ImageItem()                       # mask overlay (RGBA)
         self.ovl.setZValue(5)
         self.vb.addItem(self.ovl)
+        self.ero = pg.PlotCurveItem(connect="finite")    # eroded mask border (dotted)
+        self.ero.setZValue(6)
+        self.vb.addItem(self.ero, ignoreBounds=True)
         pen = pg.mkPen((60, 160, 255, 170), width=1)
         self.vline = pg.InfiniteLine(angle=90, movable=False, pen=pen)
         self.hline = pg.InfiniteLine(angle=0, movable=False, pen=pen)
@@ -468,6 +471,16 @@ class SliceView(pg.GraphicsLayoutWidget):
         self.ovl.setImage(rgba, autoLevels=False, levels=(0, 255))
         self.ovl.setRect(QtCore.QRectF(0, 0, rgba.shape[1] * self.sp[0], rgba.shape[0] * self.sp[1]))
         self.ovl.setVisible(True)
+
+    def set_eroded(self, lines, rgb):
+        """dotted line along the eroded mask border; lines = list of (n, 2) arrays (col, row) or None"""
+        if not lines:
+            self.ero.setVisible(False)
+            return
+        xy = np.concatenate([np.vstack([ln, [np.nan, np.nan]]) for ln in lines])
+        self.ero.setData((xy[:, 0] + 0.5) * self.sp[0], (xy[:, 1] + 0.5) * self.sp[1])
+        self.ero.setPen(pg.mkPen(rgb, width=1.5, style=Qt.DotLine))
+        self.ero.setVisible(True)
 
     def set_cross(self, col, row):
         self.vline.setPos((col + 0.5) * self.sp[0])
@@ -1212,6 +1225,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_erode.setToolTip("3D render (all modes): shrink the mask by this many voxels first, to drop "
                                  "the bright dura / CSF rim at the mask edge. Fig. 5: 3 voxels (0.5 mm at "
                                  "0.175 mm). 0 = mask as is")
+        self.sp_erode.valueChanged.connect(lambda _: self.update_views())
         f.addRow("Erode (3D)", self.sp_erode)
         v.addWidget(g)
 
@@ -1466,6 +1480,58 @@ class MainWindow(QtWidgets.QMainWindow):
                 out[sel & (m == k)] = (*pal[(int(k) - 1) % len(pal)], alpha)
         return out
 
+    def eroded_lines(self, name):
+        """Border of the 3D-eroded mask (as used by the 3D render) on the current slice of a view.
+
+        3D erosion by e voxels (6-connected, iterated) = all voxels within city-block distance e are
+        inside, so its slice is the AND over neighbouring slices z+d (|d| <= e) of each slice eroded
+        in 2D by e - |d|: exact, and needs only 2e+1 slices instead of the whole volume."""
+        from scipy import ndimage as ndi
+        import contourpy
+        e = self.sp_erode.value()
+        if self.mask is None or e == 0 or self.cb_mask2d.currentText() not in ("Outline", "Tint"):
+            return None
+        n = VIEWS[name][0]
+        k, nz, lv = int(self.cursor[n]), self.mask.shape[n], self.label_value()
+        key = (id(self.mask), k, e, lv)
+        cache = self.__dict__.setdefault("_ero_cache", {})
+        if cache.get(name, (None,))[0] == key:            # unchanged slice (e.g. scrolling another view)
+            return cache[name][1]
+        lines = self._eroded_lines(n, k, e, lv)
+        cache[name] = (key, lines)
+        return lines
+
+    def _eroded_lines(self, n, k, e, lv):
+        from scipy import ndimage as ndi
+        import contourpy
+        nz = self.mask.shape[n]
+        if not (0 <= k - e and k + e < nz):               # outside the volume counts as outside the mask
+            return []
+        # work in the file's own slice orientation, cropped to the mask on the centre slice
+        c = np.moveaxis(self.mask, n, 0)[k]
+        c = (c == lv) if lv else (c != 0)
+        rows, cols = np.flatnonzero(c.any(1)), np.flatnonzero(c.any(0))
+        if not len(rows):
+            return []
+        a0, a1, b0, b1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+        slab = np.moveaxis(self.mask, n, 0)[k - e:k + e + 1, a0:a1, b0:b1]
+        sel = np.ones((a1 - a0, b1 - b0), bool)
+        for d in sorted(range(-e, e + 1), key=abs):       # centre slice first (most likely to empty it)
+            r = (slab[d + e] == lv) if lv else (slab[d + e] != 0)
+            j = e - abs(d)
+            if j:                                         # 2D erosion by j (4-connected) = city-block distance > j
+                r = ndi.distance_transform_cdt(np.pad(r, 1), metric="taxicab")[1:-1, 1:-1] > j
+            sel &= r
+            if not sel.any():
+                return []
+        # contour (x = column b, y = row a) -> displayed image (transposed and flipped both ways)
+        A, B = c.shape
+        out = []
+        for ln in contourpy.contour_generator(z=sel.astype(np.float32)).lines(0.5):
+            a, b = ln[:, 1] + a0, ln[:, 0] + b0
+            out.append(np.column_stack([A - 1 - a, B - 1 - b]))
+        return out
+
     # ------------------------------------------------------------------ display
     def update_views(self, fit=False):
         if self.vol is None:
@@ -1477,6 +1543,9 @@ class MainWindow(QtWidgets.QMainWindow):
             arr = self.vol.plane(name, self.cursor[n], mode, mm)
             vw.set_image(arr, (sp[h], sp[v]), self.window, fit)
             vw.set_overlay(self.mask_overlay(name))
+            lv = self.label_value()
+            pal = [(255, 117, 130), (110, 170, 230), (255, 210, 74), (130, 220, 150), (200, 140, 230)]
+            vw.set_eroded(self.eroded_lines(name), pal[(lv - 1) % len(pal)] if lv else (235, 235, 235))
             vw.set_cross(self.vol.shape[h] - 1 - self.cursor[h], self.vol.shape[v] - 1 - self.cursor[v])
             txt = f"{name} {self.cursor[n] + 1}/{self.vol.shape[n]}"
             if mode != "Slice":

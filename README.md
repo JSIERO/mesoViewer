@@ -97,7 +97,7 @@ Emission-absorption ray casting (VTK GPU/smart mapper, no shading), like the Bra
 - **Percentile range** (default 1-99, inside the mask): intensity scaling to 8 bit.
 - **Opacity / gamma**: opacity = alpha * (v/LUTmax)^gamma per voxel step.
 - **LUT max** (default 225): brightness; lower = brighter.
-- **Mask** (own panel): load a mask (every non-zero voxel counts) and choose how it shows in the 2D views (Off / Outline / Tint / Hide outside); "3D: render inside mask only" applies it to the 3D render (the edge is smoothed to avoid voxel terraces). "Erode (3D)" shrinks the mask by N voxels before the 3D render (Volume, Surface and mesoVein), to drop the bright dura / CSF rim at its edge (default 3 = 0.5 mm at 0.175 mm, as Fig. 5; 0 = mask as is). Only one region of a multi-label mask: `--label N`.
+- **Mask** (own panel): load a mask (every non-zero voxel counts) and choose how it shows in the 2D views (Off / Outline / Tint / Hide outside); "3D: render inside mask only" applies it to the 3D render (the edge is smoothed to avoid voxel terraces). "Erode (3D)" shrinks the mask by N voxels before the 3D render (Volume, Surface and mesoVein; the 2D views show the shrunk border as a dotted line), to drop the bright dura / CSF rim at its edge (default 3 = 0.5 mm at 0.175 mm, as Fig. 5; 0 = mask as is). Only one region of a multi-label mask: `--label N`.
 - Press **Render** after changing settings. L/R/A/P/S/I set the camera; the mouse rotates (left), pans (middle/Shift) and zooms (right/wheel).
 - **Screenshot** saves the 3D view as PNG.
 
