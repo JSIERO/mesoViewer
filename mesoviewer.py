@@ -1683,7 +1683,9 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE + arrow_style())
     win = MainWindow()
-    win.show()
+    scr = app.primaryScreen().availableGeometry()      # start maximized on the main display
+    win.move(scr.center() - win.rect().center())
+    win.showMaximized()
 
     def after_load():
         if a.proj:
