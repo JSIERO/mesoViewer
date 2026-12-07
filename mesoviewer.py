@@ -1225,7 +1225,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_erode.setToolTip("3D render (all modes): shrink the mask by this many voxels first, to drop "
                                  "the bright dura / CSF rim at the mask edge. Fig. 5: 3 voxels (0.5 mm at "
                                  "0.175 mm). 0 = mask as is")
-        self.sp_erode.valueChanged.connect(lambda _: self.update_views())
+        # redraw the dotted eroded-mask line only once the value has settled (not on every arrow click)
+        self.sp_erode.setKeyboardTracking(False)
+        self._erode_timer = QtCore.QTimer(self)
+        self._erode_timer.setSingleShot(True)
+        self._erode_timer.setInterval(500)
+        self._erode_timer.timeout.connect(self.update_views)
+        self.sp_erode.valueChanged.connect(lambda _: self._erode_timer.start())
         f.addRow("Erode (3D)", self.sp_erode)
         self.lab_erode = QtWidgets.QLabel()                # legend for the 2D mask lines
         self.lab_erode.setWordWrap(True)
