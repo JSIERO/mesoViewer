@@ -9,3 +9,4 @@ pyvistaqt
 qtpy
 matplotlib
 isal
+rapidgzip

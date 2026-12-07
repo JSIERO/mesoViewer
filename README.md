@@ -8,7 +8,7 @@ three orthogonal views, thick-slab MinIP/MaxIP/Mean projections, mouse window/le
 ## Install (once)
 
 Double-click `install_mesoViewer.bat`. It creates a Python environment in `%USERPROFILE%\mesoViewer-env`
-and installs the packages from `requirements.txt` (numpy, scipy, nibabel, isal (fast .nii.gz decompression), PySide6, pyqtgraph, vtk, pyvista, pyvistaqt).
+and installs the packages from `requirements.txt` (numpy, scipy, nibabel, rapidgzip and isal (fast .nii.gz decompression), PySide6, pyqtgraph, vtk, pyvista, pyvistaqt).
 You need Python 3.10 or newer on the PATH.
 
 ## Start
