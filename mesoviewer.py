@@ -399,6 +399,9 @@ class SliceView(pg.GraphicsLayoutWidget):
         super().__init__()
         self.name, self.main = name, main
         self.setBackground("k")
+        # repaint the whole view on every change: with Qt's default partial updates, moved
+        # crosshair lines left trails in the black margins beside the image
+        self.setViewportUpdateMode(QtWidgets.QGraphicsView.FullViewportUpdate)
         self.setFocusPolicy(Qt.ClickFocus)
         self.vb = SliceViewBox(self)
         self.addItem(self.vb)
