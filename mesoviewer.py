@@ -1507,7 +1507,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QApplication.restoreOverrideCursor()
 
     def fig5_preset(self):
-        """Gulban et al. 2026 Fig. 5: emission-absorption render of 1/T2*-w inside the cerebrum mask."""
+        """Gulban et al. 2026 Fig. 5: emission-absorption render of 1/T2*-w inside the brain mask."""
         if self.vol is None:
             QtWidgets.QMessageBox.information(self, "mesoVein preset", "Open an image first (File > Open).")
             return

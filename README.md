@@ -3,7 +3,7 @@
 A lightweight viewer for high-resolution (mesoscopic) MRI NIfTI data, in the style of ITK-SNAP:
 three orthogonal views, thick-slab MinIP/MaxIP/Mean projections, mouse window/level, and a 3D volume renderer.
 
-![mesoViewer: 3 mm minimum-intensity projections of a 0.175 mm T2*-weighted scan with the cerebrum mask outline, and the mesoVein 3D render of the right hemisphere](docs/screenshot.png)
+![mesoViewer: 3 mm minimum-intensity projections of a 0.175 mm T2*-weighted scan with the brain mask outline, and the mesoVein 3D render of the right hemisphere](docs/screenshot.png)
 
 ## Install (once)
 
@@ -116,9 +116,9 @@ active, and colours it with the image. **Options...** (or View > 3D rendering op
 
 Apply / OK re-render. A 512 surface of one hemisphere has about 0.5 M vertices.
 
-**mesoVein preset** (button next to Render): one click sets mesoVein (exact), Composite, Invert 1/I, range 1-99, opacity 0.3, gamma 2, LUT max 225, full resolution, inside the mask (eroded by 3 voxels = 0.5 mm to drop the dura / CSF rim), and renders the lateral view (R) - the Gulban et al. Fig. 5 look. Load the cerebrum mask first.
+**mesoVein preset** (button next to Render): one click sets mesoVein (exact), Composite, Invert 1/I, range 1-99, opacity 0.3, gamma 2, LUT max 225, full resolution, inside the mask (eroded by 3 voxels = 0.5 mm to drop the dura / CSF rim), and renders the lateral view (R) - the Gulban et al. Fig. 5 look. Load the brain mask first.
 
-Tip: for leptomeningeal veins, use Invert: 1/I, composite, a hemisphere mask (e.g. `sub-XX_cerebrum-mask_1R_2L.nii.gz` next to the images, label 1 = right, 2 = left), resolution 512.
+Tip: for leptomeningeal veins, use Invert: 1/I, composite, a hemisphere mask (e.g. `sub-XX_brain-mask_1R_2L.nii.gz` next to the images, label 1 = right, 2 = left), resolution 512.
 
 ## Environment variables
 
