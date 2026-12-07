@@ -165,6 +165,46 @@ class Volume:
         return 2 * (max(int(round(thick_mm / self.spacing[n])), 1) // 2) + 1
 
 
+def shape_text(vol, f):
+    return "x".join(str(n // f) for n in vol.shape) + f" voxels, {vol.spacing.min() * f:.2f} mm"
+
+
+def f_ravel(a):
+    """a.ravel(order="F") (VTK order, x fastest), copied chunk by chunk on all cores"""
+    out = np.empty(a.size, a.dtype)
+    out_t = out.reshape(a.shape[::-1]).T
+
+    def work(i0, i1):
+        out_t[i0:i1] = a[i0:i1]
+
+    par_chunks(a.shape[0], work)
+    return out
+
+
+def par_chunks(n, fn, parts=None):
+    """run fn(i0, i1) over 0..n in chunks on all cores (numpy / scipy.ndimage release the GIL)"""
+    from concurrent.futures import ThreadPoolExecutor
+    k = os.cpu_count() or 2
+    step = max(1, n // (parts or 2 * k))
+    with ThreadPoolExecutor(k) as ex:
+        list(ex.map(lambda i: fn(i, min(i + step, n)), range(0, n, step)))
+
+
+def gaussian_par(a, sigma):
+    """ndi.gaussian_filter(a, sigma) as float32, in overlapping chunks along axis 0 on all cores (identical)."""
+    from scipy import ndimage as ndi
+    out = np.empty(a.shape, np.float32)
+    r = int(4.0 * sigma + 0.5)                    # scipy's kernel radius (truncate = 4)
+    n = a.shape[0]
+
+    def work(i0, i1):
+        lo, hi = max(i0 - r, 0), min(i1 + r, n)
+        out[i0:i1] = ndi.gaussian_filter(a[lo:hi], sigma, output=np.float32)[i0 - lo:i1 - lo]
+
+    par_chunks(n, work)
+    return out
+
+
 def block_mean(a, f, how="mean"):
     """Downsample by an integer factor: block mean (float32) / min / max.
 
@@ -588,44 +628,55 @@ class Render3D(QtWidgets.QWidget):
         how = "min" if (opts["recip"] or opts["blend"] == "MinIP") else ("max" if opts["blend"] == "MaxIP" else "mean")
         if opts["recip"] and opts["blend"] == "MinIP":
             how = "max"
-        key = (id(vol), f, how)
-        if getattr(self, "_down_key", None) != key:       # cache: re-rendering with other settings skips this
-            self._down_key, self._down = None, None
-            self._down, self._down_key = block_mean(vol.data, f, how), key
-        d = self._down
-        if opts.get("vol_sigma", 0) > 0:
-            d = ndi.gaussian_filter(d, opts["vol_sigma"])
-        m = w = None
-        if mask is not None and opts["use_mask"]:
-            w = ndi.gaussian_filter(self._mask_down(vol, mask, opts, f), 1.0)   # soft edge
-            m = w > 0.5
-            w = np.clip((w - 0.35) / 0.3, 0, 1)
-        if opts["recip"]:
-            r = np.zeros_like(d)
-            np.divide(1.0, d, out=r, where=d > 0)
-            d = r
-        inside = m if m is not None else (d != 0)
-        vals = d[inside] if inside.any() else d.ravel()
-        if vals.size > 4e6:
-            vals = vals[:: int(vals.size // 4e6) + 1]
-        lo, hi = np.percentile(vals, [opts["plo"], opts["phi"]])
-        u = np.clip((d - lo) / max(hi - lo, 1e-12), 0, 1) * 255
         blend = {"Composite": "composite", "MaxIP": "maximum", "MinIP": "minimum"}[opts["blend"]]
-        if m is not None:
-            if blend == "minimum":
-                u = 255 - (255 - u) * w
-            else:
-                u = u * w
+        minip = blend == "minimum"
+        use_mask = mask is not None and opts["use_mask"]
+
+        def prep():                                      # numpy part: runs in a worker thread
+            key = (id(vol), f, how)
+            if getattr(self, "_down_key", None) != key:   # cache: re-rendering with other settings skips this
+                self._down_key, self._down = None, None
+                self._down, self._down_key = block_mean(vol.data, f, how), key
+            d = self._down
+            if opts.get("vol_sigma", 0) > 0:
+                d = gaussian_par(d, opts["vol_sigma"])
+            w = gaussian_par(self._mask_down(vol, mask, opts, f), 1.0) if use_mask else None   # soft edge
+            # contrast range from the voxels inside the mask (a regular subsample of large volumes)
+            st = max(1, int(round((d.size / 2e7) ** (1 / 3)))) if d.size > 5e7 else 1
+            ds = d[::st, ::st, ::st]
+            if opts["recip"]:
+                ds = np.divide(1.0, ds, out=np.zeros(ds.shape, np.float32), where=ds > 0)
+            inside = (w[::st, ::st, ::st] > 0.5) if w is not None else (ds != 0)
+            vals = ds[inside] if inside.any() else ds.ravel()
+            if vals.size > 4e6:
+                vals = vals[:: int(vals.size // 4e6) + 1]
+            lo, hi = np.percentile(vals, [opts["plo"], opts["phi"]])
+            # 0..255, written straight into VTK order (x fastest), chunk by chunk on all cores
+            flat = np.empty(d.size, np.uint8)
+            out_t = flat.reshape(d.shape[::-1]).T
+
+            def work(i0, i1):
+                dc = d[i0:i1]
+                if opts["recip"]:
+                    dc = np.divide(1.0, dc, out=np.zeros(dc.shape, np.float32), where=dc > 0)
+                u = np.clip((dc - lo) / max(hi - lo, 1e-12), 0, 1) * 255
+                if w is not None:
+                    wc = np.clip((w[i0:i1] - 0.35) / 0.3, 0, 1)
+                    u = 255 - (255 - u) * wc if minip else u * wc
+                if minip:
+                    u = 255 - u
+                out_t[i0:i1] = u.astype(np.uint8)
+
+            par_chunks(d.shape[0], work)
+            return flat, d.shape
+
+        flat, shape = self._run_bg(prep, f"3D: preparing the volume ({shape_text(vol, f)})")
         cmap, clim = mpl_cmap(opts.get("cmap", "Grayscale")), (0, opts["lutmax"])
-        if blend == "minimum":
+        if minip:
             # MinIP as a MaxIP of the inverted values with a reversed colour map: looks the same, but rays
             # that miss the brain (or only pass voxels outside the mask) stay black instead of white
-            u = 255 - u
             blend = "maximum"
             cmap, clim = cmap.reversed(), (255 - opts["lutmax"], 255)
-        u = u.astype(np.uint8)
-        grid = pv.ImageData(dimensions=u.shape, spacing=tuple(vol.spacing * f), origin=self._origin(vol, f))
-        grid.point_data["v"] = u.ravel(order="F")
         x = np.linspace(0, 1, 256)
         if blend == "composite":
             op = np.clip(opts["alpha"] * x ** opts["gamma"], 0, 1)
@@ -633,12 +684,36 @@ class Render3D(QtWidgets.QWidget):
         else:
             op = np.ones(256)
             op[0] = 0                     # empty space / outside the mask: transparent (black background)
+        self.msg.setText("3D: sending the volume to the graphics card ...")
+        self.msg.adjustSize()
+        QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
+        grid = pv.ImageData(dimensions=shape, spacing=tuple(vol.spacing * f), origin=self._origin(vol, f))
+        grid.point_data["v"] = flat                      # no copy
+        grid.active_scalars_name = "v"
+        # what plotter.add_volume does, minus its full copy of the data (~40 s at full resolution)
+        from pyvista.plotting import mapper as pvm
+        from pyvista.plotting.volume import Volume
+        from pyvista.plotting.volume_property import VolumeProperty
+        Mapper = {"smart": pvm.SmartVolumeMapper, "gpu": pvm.GPUVolumeRayCastMapper,
+                  "open_gl": pvm.OpenGLGPUVolumeRayCastMapper,
+                  "fixed_point": pvm.FixedPointVolumeRayCastMapper}[self.mapper]
         self.plotter.clear()
         self.plotter.clear_plane_widgets()
-        self.actor = self.plotter.add_volume(grid, scalars="v", cmap=cmap,
-                                             clim=clim, opacity="linear",
-                                             blending=blend, shade=False, mapper=self.mapper,
-                                             show_scalar_bar=False)
+        mp = Mapper(theme=self.plotter._theme)
+        mp.scalar_map_mode = "point"
+        mp.scalar_range = clim
+        mp.lookup_table.apply_cmap(cmap, 256)
+        mp.lookup_table.apply_opacity("linear")
+        mp.lookup_table.scalar_range = clim
+        mp.dataset = grid
+        mp.blend_mode = blend
+        mp.update()
+        actor = Volume()
+        actor.mapper = mp
+        actor.prop = VolumeProperty(lookup_table=mp.lookup_table, shade=False, specular=0.2, specular_power=10.0,
+                                    diffuse=0.7)
+        self.plotter.add_actor(actor, reset_camera=None, name="volume")
+        self.actor = actor
         # opacity curve set directly on VTK (pyvista's array form is not applied reliably)
         from vtkmodules.vtkCommonDataModel import vtkPiecewiseFunction
         pwf = vtkPiecewiseFunction()
@@ -648,25 +723,35 @@ class Render3D(QtWidgets.QWidget):
         # opacity per native voxel step (independent of the render resolution)
         self.actor.prop.SetScalarOpacityUnitDistance(float(vol.spacing.min()))
         self.actor.prop.SetInterpolationTypeToLinear()
-        mp = self.actor.mapper
         try:   # finer, jittered ray sampling: removes wood-grain / terrace patterns
             mp.SetAutoAdjustSampleDistances(False)
             mp.SetSampleDistance(float(vol.spacing.min() * f) * 0.5)
             mp.SetUseJittering(True)
         except AttributeError:
             pass
-        self._finish(opts, f"3D volume: {u.shape[0]}x{u.shape[1]}x{u.shape[2]} ({vol.spacing.min() * f:.2f} mm), "
+        self._finish(opts, f"3D volume: {shape[0]}x{shape[1]}x{shape[2]} ({vol.spacing.min() * f:.2f} mm), "
                            f"{opts['blend']}{', 1/I' if opts['recip'] else ''}"
-                           f"{', mask' if m is not None else ''}")
+                           f"{', mask' if use_mask else ''}")
 
     # ------------------------------------------------------------------ helpers
+    def _run_bg(self, fn, text):
+        """run fn() in a worker thread while the window keeps repainting (no 'Not responding')"""
+        from concurrent.futures import ThreadPoolExecutor, wait
+        self.msg.setText(text + " ...")
+        self.msg.adjustSize()
+        with ThreadPoolExecutor(1) as ex:
+            fut = ex.submit(fn)
+            while not wait([fut], timeout=0.05).done:
+                QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
+            return fut.result()
+
     def _mask_down(self, vol, mask, opts, f):
         """block mean of the (eroded) mask at render resolution, float32 0..1. Cached."""
         sel = self._mask_sel(vol, mask, opts)
         key = (self._sel_key, f)
         if getattr(self, "_mdown_key", None) != key:
             self._mdown_key, self._mdown = None, None
-            m = block_mean(sel.view(np.uint8), f) if f > 1 else sel.astype(np.float32)
+            m = block_mean(sel.view(np.uint8), f) if f > 1 else sel.view(np.uint8)   # 0/1
             self._mdown, self._mdown_key = m, key
         return self._mdown
 
@@ -714,89 +799,93 @@ class Render3D(QtWidgets.QWidget):
         pv = self.pv
         from scipy import ndimage as ndi
         from vtkmodules.vtkFiltersCore import vtkDecimatePro, vtkSmoothPolyDataFilter
-        f = self._factor(vol, opts)
-        if mask is not None and opts["use_mask"]:
-            s = self._mask_down(vol, mask, opts, f)
-            level = 0.5
-            src = "mask"
-        else:
-            s = block_mean(vol.data, f)
-            level = float(opts["iso"])
-            src = f"iso {level:.4g}"
-        if opts["gauss"] and opts["sigma"] > 0:
-            s = ndi.gaussian_filter(s, opts["sigma"])
-        grid = pv.ImageData(dimensions=s.shape, spacing=tuple(vol.spacing * f), origin=self._origin(vol, f))
-        grid.point_data["s"] = s.ravel(order="F")
-        surf = grid.contour([level], scalars="s", method="flying_edges")
-        if surf.n_points == 0:
-            raise ValueError("empty surface (check the mask / iso value)")
-        surf = surf.triangulate().clean()
-        n0 = surf.n_cells
-        if opts["decimate"]:
-            dp = vtkDecimatePro()
-            dp.SetInputData(surf)
-            dp.SetTargetReduction(opts["target"])
-            dp.SetFeatureAngle(opts["dec_angle"])
-            dp.SetMaximumError(opts["max_error"])
-            dp.SetPreserveTopology(opts["preserve"])
-            dp.Update()
-            surf = pv.wrap(dp.GetOutput())
-        if opts["laplace"]:
-            sm = vtkSmoothPolyDataFilter()
-            sm.SetInputData(surf)
-            sm.SetNumberOfIterations(int(opts["iterations"]))
-            sm.SetRelaxationFactor(opts["relax"])
-            sm.SetConvergence(opts["convergence"])
-            sm.SetFeatureAngle(opts["lap_angle"])
-            sm.SetFeatureEdgeSmoothing(opts["edge_smooth"])
-            sm.SetBoundarySmoothing(opts["boundary_smooth"])
-            sm.Update()
-            surf = pv.wrap(sm.GetOutput())
-        surf = surf.compute_normals(cell_normals=False, consistent_normals=True, auto_orient_normals=False,
-                                    split_vertices=False)
-        pts = np.asarray(surf.points)
-        nrm = np.asarray(surf.point_data["Normals"])
-        # orient normals inward (towards higher values of the smoothed field)
-        idx = np.random.default_rng(0).choice(len(pts), min(len(pts), 20000), replace=False)
-        org = np.array(self._origin(vol, f))
-        step = float(vol.spacing.min() * f)
-        probe = ndi.map_coordinates(s, ((pts[idx] + step * nrm[idx] - org) / (vol.spacing * f)).T, order=1, mode="nearest")
-        if np.mean(probe > level) < 0.5:
-            nrm = -nrm
-        text = (f"3D surface ({src}): {surf.n_points} vertices, {surf.n_cells} triangles (from {n0}), "
-                f"grid {vol.spacing.min() * f:.2f} mm")
+        def compute():                                   # runs in a worker thread
+            f = self._factor(vol, opts)
+            if mask is not None and opts["use_mask"]:
+                s = self._mask_down(vol, mask, opts, f).astype(np.float32, copy=False)
+                level = 0.5
+                src = "mask"
+            else:
+                s = block_mean(vol.data, f)
+                level = float(opts["iso"])
+                src = f"iso {level:.4g}"
+            if opts["gauss"] and opts["sigma"] > 0:
+                s = gaussian_par(s, opts["sigma"])
+            grid = pv.ImageData(dimensions=s.shape, spacing=tuple(vol.spacing * f), origin=self._origin(vol, f))
+            grid.point_data["s"] = f_ravel(s)
+            surf = grid.contour([level], scalars="s", method="flying_edges")
+            if surf.n_points == 0:
+                raise ValueError("empty surface (check the mask / iso value)")
+            surf = surf.triangulate().clean()
+            n0 = surf.n_cells
+            if opts["decimate"]:
+                dp = vtkDecimatePro()
+                dp.SetInputData(surf)
+                dp.SetTargetReduction(opts["target"])
+                dp.SetFeatureAngle(opts["dec_angle"])
+                dp.SetMaximumError(opts["max_error"])
+                dp.SetPreserveTopology(opts["preserve"])
+                dp.Update()
+                surf = pv.wrap(dp.GetOutput())
+            if opts["laplace"]:
+                sm = vtkSmoothPolyDataFilter()
+                sm.SetInputData(surf)
+                sm.SetNumberOfIterations(int(opts["iterations"]))
+                sm.SetRelaxationFactor(opts["relax"])
+                sm.SetConvergence(opts["convergence"])
+                sm.SetFeatureAngle(opts["lap_angle"])
+                sm.SetFeatureEdgeSmoothing(opts["edge_smooth"])
+                sm.SetBoundarySmoothing(opts["boundary_smooth"])
+                sm.Update()
+                surf = pv.wrap(sm.GetOutput())
+            surf = surf.compute_normals(cell_normals=False, consistent_normals=True, auto_orient_normals=False,
+                                        split_vertices=False)
+            pts = np.asarray(surf.points)
+            nrm = np.asarray(surf.point_data["Normals"])
+            # orient normals inward (towards higher values of the smoothed field)
+            idx = np.random.default_rng(0).choice(len(pts), min(len(pts), 20000), replace=False)
+            org = np.array(self._origin(vol, f))
+            step = float(vol.spacing.min() * f)
+            probe = ndi.map_coordinates(s, ((pts[idx] + step * nrm[idx] - org) / (vol.spacing * f)).T, order=1, mode="nearest")
+            if np.mean(probe > level) < 0.5:
+                nrm = -nrm
+            text = (f"3D surface ({src}): {surf.n_points} vertices, {surf.n_cells} triangles (from {n0}), "
+                    f"grid {vol.spacing.min() * f:.2f} mm")
+            kw = dict(smooth_shading=True, ambient=0.35, diffuse=0.65, specular=0.0, show_scalar_bar=False)
+            if opts["colour"]:
+                d0, d1 = -opts["d_out"], opts["d_in"]          # negative = outside the surface
+                ds = float(vol.spacing.min())
+                offs = np.arange(d0, d1 + 1e-6, ds) if d1 > d0 else np.array([d0])
+                red = opts["reduce"]                           # "Min I" | "Max I" | "Mean"
+                vals = None
+                for o in offs:
+                    p = pts + o * nrm
+                    v = ndi.map_coordinates(vol.data, (p / vol.spacing).T, order=1, mode="nearest").astype(np.float32)
+                    if vals is None:
+                        vals = v.copy()
+                    elif red == "Min I":
+                        np.minimum(vals, v, out=vals)
+                    elif red == "Max I":
+                        np.maximum(vals, v, out=vals)
+                    else:
+                        vals += v
+                if red == "Mean":
+                    vals /= len(offs)
+                if opts["recip"]:
+                    vals = np.divide(1.0, vals, out=np.zeros_like(vals), where=vals > 0)
+                surf.point_data["c"] = vals
+                lo, hi = np.percentile(vals, [opts["plo"], opts["phi"]])
+                hi = lo + (hi - lo) * opts["lutmax"] / 255.0
+                kw.update(scalars="c", cmap=mpl_cmap(opts.get("cmap", "Grayscale")), clim=(lo, max(hi, lo + 1e-9)))
+                text += (f", colour = {red}{' -> 1/I' if opts['recip'] else ''} from {opts['d_out']:.2f} mm out "
+                         f"to {opts['d_in']:.2f} mm in")
+            else:
+                kw.update(color="white")
+            return surf, kw, text
+
+        surf, kw, text = self._run_bg(compute, f"3D: building the surface ({shape_text(vol, self._factor(vol, opts))})")
         self.plotter.clear()
         self.plotter.clear_plane_widgets()
-        kw = dict(smooth_shading=True, ambient=0.35, diffuse=0.65, specular=0.0, show_scalar_bar=False)
-        if opts["colour"]:
-            d0, d1 = -opts["d_out"], opts["d_in"]          # negative = outside the surface
-            ds = float(vol.spacing.min())
-            offs = np.arange(d0, d1 + 1e-6, ds) if d1 > d0 else np.array([d0])
-            red = opts["reduce"]                           # "Min I" | "Max I" | "Mean"
-            vals = None
-            for o in offs:
-                p = pts + o * nrm
-                v = ndi.map_coordinates(vol.data, (p / vol.spacing).T, order=1, mode="nearest").astype(np.float32)
-                if vals is None:
-                    vals = v.copy()
-                elif red == "Min I":
-                    np.minimum(vals, v, out=vals)
-                elif red == "Max I":
-                    np.maximum(vals, v, out=vals)
-                else:
-                    vals += v
-            if red == "Mean":
-                vals /= len(offs)
-            if opts["recip"]:
-                vals = np.divide(1.0, vals, out=np.zeros_like(vals), where=vals > 0)
-            surf.point_data["c"] = vals
-            lo, hi = np.percentile(vals, [opts["plo"], opts["phi"]])
-            hi = lo + (hi - lo) * opts["lutmax"] / 255.0
-            kw.update(scalars="c", cmap=mpl_cmap(opts.get("cmap", "Grayscale")), clim=(lo, max(hi, lo + 1e-9)))
-            text += (f", colour = {red}{' -> 1/I' if opts['recip'] else ''} from {opts['d_out']:.2f} mm out "
-                     f"to {opts['d_in']:.2f} mm in")
-        else:
-            kw.update(color="white")
         self.actor = self.plotter.add_mesh(surf, **kw)
         self.surface = surf
         self._finish(opts, text)
