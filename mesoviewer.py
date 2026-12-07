@@ -166,16 +166,32 @@ class Volume:
 
 
 def block_mean(a, f, how="mean"):
-    """Downsample by an integer factor: block mean / min / max."""
+    """Downsample by an integer factor: block mean (float32) / min / max.
+
+    One axis at a time (contiguous last axis first) on all cores: ~3-7x faster than one 6-D reduction."""
     if f <= 1:
         return a
+    from concurrent.futures import ThreadPoolExecutor
     s = [n // f * f for n in a.shape]
-    b = a[:s[0], :s[1], :s[2]].reshape(s[0] // f, f, s[1] // f, f, s[2] // f, f)
-    if how == "min":
-        return b.min((1, 3, 5))
-    if how == "max":
-        return b.max((1, 3, 5))
-    return b.mean((1, 3, 5), dtype=np.float32)
+    o = (s[0] // f, s[1] // f, s[2] // f)
+    red = {"mean": np.add, "min": np.minimum, "max": np.maximum}[how]
+    acc = np.float32 if how == "mean" else a.dtype
+    out = np.empty(o, acc)
+
+    def work(i0, i1):
+        b = a[i0 * f:i1 * f, :s[1], :s[2]]
+        b = red.reduce(b.reshape(b.shape[0], b.shape[1], o[2], f), axis=3, dtype=acc)
+        b = red.reduce(b.reshape(b.shape[0], o[1], f, o[2]), axis=2)
+        b = red.reduce(b.reshape(i1 - i0, f, o[1], o[2]), axis=1)
+        if how == "mean":
+            b /= f ** 3
+        out[i0:i1] = b
+
+    n = o[0]
+    step = max(1, n // ((os.cpu_count() or 2) * 2))
+    with ThreadPoolExecutor(os.cpu_count()) as ex:
+        list(ex.map(lambda i: work(i, min(i + step, n)), range(0, n, step)))
+    return out
 
 
 # ======================================================================= UI theme ("Sunset" palette)
@@ -572,13 +588,16 @@ class Render3D(QtWidgets.QWidget):
         how = "min" if (opts["recip"] or opts["blend"] == "MinIP") else ("max" if opts["blend"] == "MaxIP" else "mean")
         if opts["recip"] and opts["blend"] == "MinIP":
             how = "max"
-        d = block_mean(vol.data, f, how)
+        key = (id(vol), f, how)
+        if getattr(self, "_down_key", None) != key:       # cache: re-rendering with other settings skips this
+            self._down_key, self._down = None, None
+            self._down, self._down_key = block_mean(vol.data, f, how), key
+        d = self._down
         if opts.get("vol_sigma", 0) > 0:
             d = ndi.gaussian_filter(d, opts["vol_sigma"])
         m = w = None
         if mask is not None and opts["use_mask"]:
-            sel = self._mask_sel(vol, mask, opts)
-            w = ndi.gaussian_filter(block_mean(sel.astype(np.float32), f), 1.0)   # soft edge
+            w = ndi.gaussian_filter(self._mask_down(vol, mask, opts, f), 1.0)   # soft edge
             m = w > 0.5
             w = np.clip((w - 0.35) / 0.3, 0, 1)
         if opts["recip"]:
@@ -641,6 +660,16 @@ class Render3D(QtWidgets.QWidget):
                            f"{', mask' if m is not None else ''}")
 
     # ------------------------------------------------------------------ helpers
+    def _mask_down(self, vol, mask, opts, f):
+        """block mean of the (eroded) mask at render resolution, float32 0..1. Cached."""
+        sel = self._mask_sel(vol, mask, opts)
+        key = (self._sel_key, f)
+        if getattr(self, "_mdown_key", None) != key:
+            self._mdown_key, self._mdown = None, None
+            m = block_mean(sel.view(np.uint8), f) if f > 1 else sel.astype(np.float32)
+            self._mdown, self._mdown_key = m, key
+        return self._mdown
+
     def _mask_sel(self, vol, mask, opts):
         """Full-resolution boolean mask (label 0 = all labels), eroded by opts["erode"] voxels. Cached."""
         from scipy import ndimage as ndi
@@ -687,7 +716,7 @@ class Render3D(QtWidgets.QWidget):
         from vtkmodules.vtkFiltersCore import vtkDecimatePro, vtkSmoothPolyDataFilter
         f = self._factor(vol, opts)
         if mask is not None and opts["use_mask"]:
-            s = block_mean(self._mask_sel(vol, mask, opts).astype(np.float32), f)
+            s = self._mask_down(vol, mask, opts, f)
             level = 0.5
             src = "mask"
         else:
