@@ -1227,6 +1227,10 @@ class MainWindow(QtWidgets.QMainWindow):
                                  "0.175 mm). 0 = mask as is")
         self.sp_erode.valueChanged.connect(lambda _: self.update_views())
         f.addRow("Erode (3D)", self.sp_erode)
+        self.lab_erode = QtWidgets.QLabel()                # legend for the 2D mask lines
+        self.lab_erode.setWordWrap(True)
+        self.lab_erode.setVisible(False)
+        f.addRow(self.lab_erode)
         v.addWidget(g)
 
         # 3D
@@ -1421,13 +1425,20 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
-            img = nb.as_closest_canonical(nb.load(path))
-            m = np.asarray(img.dataobj)
-            if m.ndim > 3:
-                m = m[..., 0]
-            if tuple(m.shape) != tuple(self.vol.shape):
-                raise ValueError(f"mask {m.shape} does not match the image {tuple(self.vol.shape)}")
-            self.mask = np.ascontiguousarray(np.round(m).astype(np.int16))
+            img = nb.load(path)
+            if tuple(img.shape[:3]) != tuple(self.vol.shape):
+                raise ValueError(f"mask {img.shape[:3]} does not match the image {tuple(self.vol.shape)}")
+            try:                                        # fast loader (rapidgzip / ISA-L): ~10x nibabel
+                if not isinstance(img, (nb.Nifti1Image, nb.Nifti2Image)) or img.header.get_data_dtype().fields:
+                    raise NotImplementedError
+                integer = (img.get_data_dtype().kind in "iub" and img.dataobj.slope in (None, 1.0)
+                           and img.dataobj.inter in (None, 0.0))
+                m = load_canonical(img, path, dtype=np.int16 if integer else np.float32)
+            except Exception:  # noqa: BLE001
+                m = np.asarray(nb.as_closest_canonical(img).dataobj)
+                if m.ndim > 3:
+                    m = m[..., 0]
+            self.mask = np.ascontiguousarray(m if m.dtype == np.int16 else np.round(m).astype(np.int16))
             self.lab_mask.setText(f"<small>{os.path.basename(path)}</small>")
             if self.cb_mask3d.currentData() == -1:
                 self.cb_mask3d.setCurrentIndex(0)
@@ -1532,10 +1543,28 @@ class MainWindow(QtWidgets.QMainWindow):
             out.append(np.column_stack([A - 1 - a, B - 1 - b]))
         return out
 
+    def eroded_colour(self):
+        """colour of the dotted eroded-mask line: the label's colour, amber for the whole mask"""
+        lv = self.label_value()
+        pal = [(255, 117, 130), (110, 170, 230), (255, 210, 74), (130, 220, 150), (200, 140, 230)]
+        return pal[(lv - 1) % len(pal)] if lv else (255, 190, 40)
+
+    def update_erode_legend(self):
+        e = self.sp_erode.value()
+        show = self.mask is not None and e > 0 and self.cb_mask2d.currentText() in ("Outline", "Tint")
+        self.lab_erode.setVisible(show)
+        if show:
+            col = "#%02x%02x%02x" % self.eroded_colour()
+            mm = e * float(self.vol.spacing.min()) if self.vol is not None else 0
+            self.lab_erode.setText(f"<small><span style='color:{col}; font-weight:bold'>&middot;&middot;&middot;&middot;&middot;&middot;</span>"
+                                   f"&nbsp; dotted line in 2D: mask eroded by {e} vox ({mm:.2f} mm), "
+                                   f"as used for the 3D render</small>")
+
     # ------------------------------------------------------------------ display
     def update_views(self, fit=False):
         if self.vol is None:
             return
+        self.update_erode_legend()
         mode, mm = self.cb_proj.currentText(), self.sp_thick.value()
         sp = self.vol.spacing
         for name, vw in self.views.items():
@@ -1543,9 +1572,7 @@ class MainWindow(QtWidgets.QMainWindow):
             arr = self.vol.plane(name, self.cursor[n], mode, mm)
             vw.set_image(arr, (sp[h], sp[v]), self.window, fit)
             vw.set_overlay(self.mask_overlay(name))
-            lv = self.label_value()
-            pal = [(255, 117, 130), (110, 170, 230), (255, 210, 74), (130, 220, 150), (200, 140, 230)]
-            vw.set_eroded(self.eroded_lines(name), pal[(lv - 1) % len(pal)] if lv else (235, 235, 235))
+            vw.set_eroded(self.eroded_lines(name), self.eroded_colour())
             vw.set_cross(self.vol.shape[h] - 1 - self.cursor[h], self.vol.shape[v] - 1 - self.cursor[v])
             txt = f"{name} {self.cursor[n] + 1}/{self.vol.shape[n]}"
             if mode != "Slice":
