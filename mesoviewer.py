@@ -677,13 +677,17 @@ class Render3D(QtWidgets.QWidget):
             # that miss the brain (or only pass voxels outside the mask) stay black instead of white
             blend = "maximum"
             cmap, clim = cmap.reversed(), (255 - opts["lutmax"], 255)
-        x = np.linspace(0, 1, 256)
+        # "transparent below": no opacity under this point of the colour map; the curve starts from 0 there
+        thr = clim[0] + opts.get("hide", 0.0) * (clim[1] - clim[0]) if opts.get("hide", 0.0) > 0 else 0.0
+        i = np.arange(256, dtype=np.float64)
         if blend == "composite":
+            x = np.clip((i - thr) / max(255.0 - thr, 1e-6), 0, 1)
             op = np.clip(opts["alpha"] * x ** opts["gamma"], 0, 1)
             op[0] = 0
         else:
             op = np.ones(256)
             op[0] = 0                     # empty space / outside the mask: transparent (black background)
+            op[i < thr] = 0
         self.msg.setText("3D: sending the volume to the graphics card ...")
         self.msg.adjustSize()
         QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents)
@@ -981,7 +985,9 @@ class Render3D(QtWidgets.QWidget):
         v = self._exact_volume(vol, mask, opts, progress)
         progress(f"compositing view {view}")
         lut = np.clip(np.arange(256) / max(opts["lutmax"], 1), 0, 1).astype(np.float32)
-        op = np.clip(opts["alpha"] * lut ** opts["gamma"], 0, 0.999).astype(np.float32)
+        t = opts.get("hide", 0.0)                         # transparent below this fraction of the colour map
+        x = np.clip((lut - t) / (1 - t), 0, 1) if t > 0 else lut
+        op = np.clip(opts["alpha"] * x ** opts["gamma"], 0, 0.999).astype(np.float32)
         op[0] = 0
         axis, rev = {"R": (0, True), "L": (0, False), "A": (1, True), "P": (1, False),
                      "S": (2, True), "I": (2, False)}[view]
@@ -1407,6 +1413,15 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Range (percentile)", hb)
         f.addRow("Opacity / voxel", self.sp_alpha)
         f.addRow("Opacity curve (gamma)", self.sp_gamma)
+        self.sp_hide = QtWidgets.QSpinBox()
+        self.sp_hide.setRange(0, 95)
+        self.sp_hide.setSingleStep(5)
+        self.sp_hide.setValue(0)
+        self.sp_hide.setSuffix(" % of colour map")
+        self.sp_hide.setToolTip("Fully transparent below this fraction of the colour map; the opacity curve starts "
+                                "from 0 there. E.g. 50 with 1/I: tissue disappears, the (bright) pial and "
+                                "intracortical veins stay. MinIP: hides the brightest part instead. 0 = off")
+        f.addRow("Transparent below", self.sp_hide)
         self.sp_lut = QtWidgets.QSpinBox()
         self.sp_lut.setRange(20, 255)
         self.sp_lut.setValue(225)
@@ -1807,6 +1822,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     cmap=self.cb_cmap3d.currentText(),
                     res=self.cb_res.currentData(), plo=self.sp_plo.value(), phi=self.sp_phi.value(),
                     alpha=self.sp_alpha.value(), gamma=self.sp_gamma.value(), lutmax=self.sp_lut.value(),
+                    hide=self.sp_hide.value() / 100.0,
                     use_mask=self.cb_mask3d.currentData() >= 0, label=self.label_value(),
                     erode=self.sp_erode.value(), reset=reset, mode=self.cb_mode.currentText())
         opts.update(self.opts3d.values())
@@ -1856,6 +1872,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_alpha.setValue(0.3)                         # as run for Fig. 5 (with the mask eroded 0.5 mm)
         self.sp_erode.setValue(3)
         self.sp_gamma.setValue(2.0)
+        self.sp_hide.setValue(0)
         self.sp_lut.setValue(225)
         if self.mask is not None:
             labels = set(np.unique(self.mask[::8, ::8, ::8]).tolist())
