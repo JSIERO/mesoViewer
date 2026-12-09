@@ -11,10 +11,12 @@ Double-click `install_mesoViewer.bat`. It creates a Python environment in `%USER
 and installs the packages from `requirements.txt` (numpy, scipy, nibabel, rapidgzip and isal (fast .nii.gz decompression), PySide6, pyqtgraph, vtk, pyvista, pyvistaqt).
 You need Python 3.10 or newer on the PATH.
 
+It also puts a **mesoViewer** shortcut with the mesoViewer icon on your desktop (also when the desktop is in OneDrive). If you move the mesoViewer folder later, run `make_shortcut.ps1` (right-click > Run with PowerShell) to update the shortcut.
+
 ## Start
 
-- Double-click `mesoViewer.bat`, then File > Open (Ctrl+O), or drag a `.nii` / `.nii.gz` onto the window.
-- Or drag a `.nii.gz` file onto `mesoViewer.bat`.
+- Double-click the desktop shortcut (or `mesoViewer.bat`), then File > Open (Ctrl+O), or drag a `.nii` / `.nii.gz` onto the window.
+- Or drag a `.nii.gz` file onto the desktop shortcut or `mesoViewer.bat`.
 - From a terminal:
 
 ```
